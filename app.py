@@ -154,26 +154,19 @@ QUICKBOOKS_API_BASE_URLS = {
     ),
 }
 
-PROJECT_UPLOAD_ROOT = os.path.join(
-    BASE_DIR,
-    "static",
-    "uploads",
-    "projects",
+# Website uploads must live on the same persistent disk as SQLite, not in
+# the deployed application's static directory (which Render replaces).
+# Keep the existing public URLs and legacy static files working.
+WEBSITE_UPLOAD_ROOT = os.path.join(
+    os.path.dirname(os.path.abspath(DATABASE_PATH)),
+    "website_uploads",
 )
+LEGACY_WEBSITE_UPLOAD_ROOT = os.path.join(BASE_DIR, "static", "uploads")
+PROJECT_UPLOAD_ROOT = os.path.join(WEBSITE_UPLOAD_ROOT, "projects")
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
-HOMEPAGE_HERO_UPLOAD_ROOT = os.path.join(
-    BASE_DIR,
-    "static",
-    "uploads",
-    "homepage_hero",
-)
+HOMEPAGE_HERO_UPLOAD_ROOT = os.path.join(WEBSITE_UPLOAD_ROOT, "homepage_hero")
 MAX_HOMEPAGE_HERO_SLIDES = 5
-LEARNING_UPLOAD_ROOT = os.path.join(
-    BASE_DIR,
-    "static",
-    "uploads",
-    "learning_center",
-)
+LEARNING_UPLOAD_ROOT = os.path.join(WEBSITE_UPLOAD_ROOT, "learning_center")
 
 WORK_ORDER_UPLOAD_ROOT = os.path.join(
     os.path.dirname(
@@ -5738,6 +5731,51 @@ def allowed_image_file(filename):
         "." in filename
         and filename.rsplit(".", 1)[1].lower() in ALLOWED_IMAGE_EXTENSIONS
     )
+
+
+def public_website_upload_key(relative_path):
+    """Translate a stored static upload reference into a restricted disk key."""
+    if not relative_path or "\\" in relative_path:
+        return None
+    parts = relative_path.split("/")
+    if len(parts) == 3 and parts[0] == "uploads" and parts[1] in (
+        "homepage_hero", "learning_center"
+    ):
+        pass
+    elif (
+        len(parts) == 4 and parts[:2] == ["uploads", "projects"]
+        and parts[2].isascii() and parts[2].isdigit()
+    ):
+        pass
+    else:
+        return None
+    filename = parts[-1]
+    if not filename or secure_filename(filename) != filename or not allowed_image_file(filename):
+        return None
+    return "/".join(parts[1:])
+
+
+@app.route("/static/uploads/<path:filename>")
+def public_website_upload(filename):
+    """Serve public photos from persistent storage, with a legacy fallback."""
+    key = public_website_upload_key("uploads/" + filename)
+    if key is None:
+        abort(404)
+    for root in (WEBSITE_UPLOAD_ROOT, LEGACY_WEBSITE_UPLOAD_ROOT):
+        if os.path.isfile(os.path.join(root, *key.split("/"))):
+            return send_from_directory(root, key)
+    abort(404)
+
+
+def remove_public_website_upload(relative_path):
+    """Delete only a public website image, never unrelated or private files."""
+    key = public_website_upload_key(relative_path)
+    if key is None:
+        return
+    for root in (WEBSITE_UPLOAD_ROOT, LEGACY_WEBSITE_UPLOAD_ROOT):
+        file_path = os.path.join(root, *key.split("/"))
+        if os.path.isfile(file_path):
+            os.remove(file_path)
 
 
 def get_project_upload_directory(project_id):
@@ -22217,9 +22255,7 @@ def admin_homepage_hero_slide_upload():
 
     if not project_title or not location:
         connection.close()
-        file_path = os.path.join(BASE_DIR, "static", *stored_filename.split("/"))
-        if os.path.isfile(file_path):
-            os.remove(file_path)
+        remove_public_website_upload(stored_filename)
         flash("Enter both a project title and a location.", "error")
         return redirect(url_for("admin_website_dashboard"))
     admin_user = get_current_admin_user()
@@ -22376,9 +22412,7 @@ def admin_homepage_hero_slide_delete(slide_id):
     connection.close()
 
     if not slide["is_builtin"] and slide["filename"].startswith("uploads/homepage_hero/"):
-        file_path = os.path.join(BASE_DIR, "static", *slide["filename"].split("/"))
-        if os.path.isfile(file_path):
-            os.remove(file_path)
+        remove_public_website_upload(slide["filename"])
 
     write_audit_log(
         action="homepage_hero_slide_deleted",
@@ -23004,9 +23038,7 @@ def admin_project_image_delete(project_id, image_id):
     connection.commit()
     connection.close()
 
-    absolute_path = os.path.join(BASE_DIR, "static", image["filename"])
-    if os.path.isfile(absolute_path):
-        os.remove(absolute_path)
+    remove_public_website_upload(image["filename"])
 
     flash("The project photo was deleted.", "success")
     return redirect(url_for("admin_project_edit", project_id=project_id))
@@ -23046,9 +23078,12 @@ def admin_project_delete(project_id):
     connection.commit()
     connection.close()
 
-    project_upload_directory = get_project_upload_directory(project_id)
-    if os.path.isdir(project_upload_directory):
-        shutil.rmtree(project_upload_directory)
+    for project_upload_directory in (
+        get_project_upload_directory(project_id),
+        os.path.join(LEGACY_WEBSITE_UPLOAD_ROOT, "projects", str(project_id)),
+    ):
+        if os.path.isdir(project_upload_directory):
+            shutil.rmtree(project_upload_directory)
 
     flash(
         f'"{project["title"]}" was deleted.',
@@ -23439,9 +23474,7 @@ def save_learning_article_image(uploaded_file):
 def remove_learning_article_image(relative_path):
     if not relative_path or not relative_path.startswith("uploads/learning_center/"):
         return
-    absolute_path = os.path.join(BASE_DIR, "static", *relative_path.split("/"))
-    if os.path.isfile(absolute_path):
-        os.remove(absolute_path)
+    remove_public_website_upload(relative_path)
 
 
 def apply_learning_image_upload(data, existing_image=None):
