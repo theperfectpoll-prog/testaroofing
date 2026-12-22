@@ -1,0 +1,41 @@
+{% extends "admin_base.html" %}
+{% from "_homepage_announcement.html" import announcement_card %}
+{% block title %}Homepage Announcements | Testa Roofing{% endblock %}
+{% block admin_content %}
+<header class="admin-page-header">
+    <div><span class="admin-eyebrow">Marketing / Website</span><h2>Homepage Announcements</h2>
+        <p>Schedule seasonal greetings, weather updates, and important notices. Only active announcements appear on the homepage.</p></div>
+    <a href="{{ url_for('admin_homepage_announcement_edit') }}" class="admin-primary-button">Add Announcement</a>
+</header>
+<section class="admin-panel">
+    {% if announcements %}
+    <div class="announcement-admin-list">
+        {% for announcement in announcements %}
+        <article class="announcement-admin-item">
+            {% set state = announcement_status(announcement) %}
+            <div class="announcement-admin-heading">
+                <div>
+                    <span class="admin-status {% if state == 'Active' %}admin-status-published{% elif state == 'Scheduled' %}admin-status-scheduled{% else %}admin-status-draft{% endif %}">{{ state }}</span>
+                    <strong>{{ themes.get(announcement['theme'], 'Standard') }}</strong>
+                    <div class="admin-muted-text">
+                        Start: {{ eastern_display(announcement['starts_at_utc']) or 'Immediately when enabled' }}<br>
+                        Expiration: {{ eastern_display(announcement['ends_at_utc']) or 'No expiration' }}
+                    </div>
+                </div>
+                <div class="admin-form-actions">
+                    <a class="admin-secondary-button" href="{{ url_for('admin_homepage_announcement_edit', announcement_id=announcement['id']) }}">Edit / Reuse</a>
+                    <form method="post" action="{{ url_for('admin_homepage_announcement_toggle', announcement_id=announcement['id']) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="admin-secondary-button" type="submit">{{ 'Disable' if announcement['is_enabled'] else 'Enable' }}</button>
+                    </form>
+                </div>
+            </div>
+            {{ announcement_card(announcement) }}
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+        <p>No announcements yet. Create one when you have something to share.</p>
+    {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "admin_base.html" %}
+{% from "_homepage_announcement.html" import announcement_card %}
+{% block title %}{{ 'Edit' if announcement else 'Add' }} Announcement | Testa Roofing{% endblock %}
+{% block admin_content %}
+<header class="admin-page-header">
+    <div><span class="admin-eyebrow">Marketing / Website</span><h2>{{ 'Edit' if announcement else 'Add' }} Announcement</h2></div>
+    <a class="admin-secondary-button" href="{{ url_for('admin_homepage_announcements') }}">Back to Announcements</a>
+</header>
+<form method="post" class="admin-project-form" id="announcement-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <section class="admin-panel">
+        <div class="admin-form-grid">
+            <div class="admin-field admin-field-full"><label for="title">Headline *</label><input id="title" name="title" maxlength="120" required value="{{ form['title'] }}"></div>
+            <div class="admin-field admin-field-full"><label for="message">Message *</label><textarea id="message" name="message" rows="4" maxlength="1500" required>{{ form['message'] }}</textarea></div>
+            <div class="admin-field admin-field-full"><label for="theme">Border Theme</label><select id="theme" name="theme">
+                {% for key, label in themes.items() %}<option value="{{ key }}" {% if form['theme'] == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select></div>
+            <div class="admin-field"><label for="link_text">Button Text (optional)</label><input id="link_text" name="link_text" maxlength="80" value="{{ form['link_text'] }}"></div>
+            <div class="admin-field"><label for="link_url">Button URL (optional)</label><input id="link_url" name="link_url" maxlength="2048" placeholder="/contact or https://..." value="{{ form['link_url'] }}"></div>
+        </div>
+    </section>
+    <section class="admin-panel">
+        <div class="admin-panel-heading"><div><h3>Schedule</h3><p>All dates and times are Eastern (Ohio time). Empty fields mean no start delay or expiration.</p></div></div>
+        <div class="admin-form-grid">
+            <div class="admin-field"><label for="starts_at">Start Date &amp; Time</label><input type="datetime-local" id="starts_at" name="starts_at" value="{{ form['starts_at'] }}"></div>
+            <div class="admin-field"><label for="ends_at">Expiration Date &amp; Time</label><input type="datetime-local" id="ends_at" name="ends_at" value="{{ form['ends_at'] }}"></div>
+            <div class="admin-field admin-field-full"><label class="admin-checkbox-row"><input type="checkbox" name="is_enabled" value="1" {% if form['is_enabled'] %}checked{% endif %}> Enable announcement</label><small>Leave unchecked to save without publishing. An enabled announcement only appears during its scheduled window.</small></div>
+        </div>
+    </section>
+    <section class="admin-panel"><h3>Live Preview</h3>{{ announcement_card(form, true) }}</section>
+    <div class="admin-form-actions">
+        <button class="admin-primary-button" type="submit">Save Announcement</button>
+        <a class="admin-secondary-button" href="{{ url_for('admin_homepage_announcements') }}">Cancel</a>
+    </div>
+</form>
+<script src="{{ url_for('static', filename='js/announcement-editor.js') }}" defer></script>
+{% endblock %}

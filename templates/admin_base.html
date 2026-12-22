@@ -203,7 +203,9 @@
                     'admin_project_edit',
                     'admin_learning_center',
                     'admin_learning_article_new',
-                    'admin_learning_article_edit'
+                    'admin_learning_article_edit',
+                    'admin_homepage_announcements',
+                    'admin_homepage_announcement_edit'
                 ] %}
                     open
                 {% endif %}
@@ -237,10 +239,10 @@
                         Learning Center
                     </a>
 
-                    <span class="admin-navigation-disabled">
-                        Homepage Content
-                        <small>Coming later</small>
-                    </span>
+                    <a href="{{ url_for('admin_homepage_announcements') }}"
+                       class="{% if request.endpoint in ['admin_homepage_announcements', 'admin_homepage_announcement_edit'] %}active{% endif %}">
+                        Homepage Announcements
+                    </a>
 
                     <span class="admin-navigation-disabled">
                         Service Areas

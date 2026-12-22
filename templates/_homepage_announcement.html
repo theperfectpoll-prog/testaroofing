@@ -1,0 +1,19 @@
+{% macro announcement_card(announcement, preview=false) %}
+<section class="homepage-announcement theme-{{ announcement['theme'] }}" {% if preview %}id="announcement-preview"{% endif %}>
+    <div class="announcement-border" aria-hidden="true">
+        <span class="announcement-edge edge-top"></span>
+        <span class="announcement-edge edge-right"></span>
+        <span class="announcement-edge edge-bottom"></span>
+        <span class="announcement-edge edge-left"></span>
+    </div>
+    <div class="announcement-content">
+        <h2 {% if preview %}id="preview-title"{% endif %}>{{ announcement['title'] }}</h2>
+        <p {% if preview %}id="preview-message"{% endif %}>{{ announcement['message'] }}</p>
+        {% if preview %}
+        <span id="preview-link" class="button button-primary" {% if not announcement['link_text'] %}hidden{% endif %}>{{ announcement['link_text'] }}</span>
+        {% elif announcement['link_text'] and announcement['link_url'] %}
+        <a class="button button-primary" href="{{ announcement['link_url'] }}">{{ announcement['link_text'] }}</a>
+        {% endif %}
+    </div>
+</section>
+{% endmacro %}

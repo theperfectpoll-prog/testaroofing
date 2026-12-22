@@ -106,7 +106,25 @@
             <div class="admin-field admin-field-full">
                 <label for="body">Main Article Content</label>
                 <textarea id="body" name="body" rows="24">{{ v['body'] if v else '' }}</textarea>
-                <small>Write the complete article here. Public formatting will be handled when the public Learning Center pages are added.</small>
+                <input type="hidden" id="body_format" name="body_format" value="{{ v['body_format'] if v else 'legacy' }}">
+                <div class="rich-article-editor" id="rich-article-editor" hidden>
+                    <div class="rich-article-toolbar" role="toolbar" aria-label="Article formatting">
+                        <button type="button" data-command="formatBlock" data-value="p">Paragraph</button>
+                        <button type="button" data-command="formatBlock" data-value="h2">Heading</button>
+                        <button type="button" data-command="formatBlock" data-value="h3">Subheading</button>
+                        <button type="button" data-command="bold" title="Bold"><strong>B</strong></button>
+                        <button type="button" data-command="italic" title="Italic"><em>I</em></button>
+                        <button type="button" data-command="underline" title="Underline"><u>U</u></button>
+                        <button type="button" data-command="insertUnorderedList">Bullets</button>
+                        <button type="button" data-command="insertOrderedList">Numbered List</button>
+                        <button type="button" data-command="createLink">Link</button>
+                        <button type="button" data-command="unlink">Remove Link</button>
+                        <button type="button" data-command="removeFormat">Clear Formatting</button>
+                        <button type="button" id="article-editor-preview" aria-pressed="false">Preview</button>
+                    </div>
+                    <div class="article-body rich-article-content" id="body-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Main Article Content">{{ learning_body_html(v)|safe if v else '' }}</div>
+                </div>
+                <small>Paste formatted text directly, or select text and use the toolbar. Images are handled separately below.</small>
             </div>
         </div>
     </section>
@@ -198,21 +216,30 @@
         </div>
     </section>
 
+    <section class="admin-panel">
+        <div class="admin-panel-heading"><div><h3>Publication</h3><p>Save a draft or publish immediately. To schedule a draft, enter a publication date and time (Eastern / Ohio time).</p></div></div>
+        {% set mode = form_data['status'] if form_data else (article_display_status(article) if article else 'draft') %}
+        {% set scheduled_time = form_data['publication_time'] if form_data else (eastern_input(article['publish_at_utc']) if article and mode == 'scheduled' else '') %}
+        <div class="admin-form-grid">
+            <div class="admin-field">
+                <label for="publication_status">Publication Status</label>
+                <select id="publication_status" name="status">
+                    <option value="draft" {% if mode in ('draft', 'scheduled') %}selected{% endif %}>Draft</option>
+                    <option value="published" {% if mode == 'published' %}selected{% endif %}>{{ 'Published' if article and article_display_status(article) == 'published' else 'Publish Immediately' }}</option>
+                </select>
+            </div>
+            <div class="admin-field" id="publication-time-field"{% if mode == 'published' %} hidden{% endif %}>
+                <label for="publication_time">Publication Date &amp; Time (optional)</label>
+                <input type="datetime-local" id="publication_time" name="publication_time" value="{{ scheduled_time }}">
+                <small>Leave blank to keep the article as a draft. Enter a future date and time to publish it automatically.</small>
+                <button type="button" id="clear-publication-time" class="admin-secondary-button admin-small-button" {% if not scheduled_time %}hidden{% endif %}>Clear Date &amp; Time</button>
+            </div>
+        </div>
+    </section>
     <div class="admin-form-actions admin-learning-form-actions">
-        {% if article and article['status'] == 'published' %}
-            <button type="submit" name="status" value="published" class="admin-primary-button">
-                Save Changes
-            </button>
-            <button type="submit" name="status" value="draft" class="admin-secondary-button">
-                Move to Draft
-            </button>
-        {% else %}
-            <button type="submit" name="status" value="draft" class="admin-secondary-button">
-                Save as Draft
-            </button>
-            <button type="submit" name="status" value="published" class="admin-primary-button">
-                Publish Article
-            </button>
+        <button type="submit" class="admin-primary-button" id="article-save-button">Save Article</button>
+        {% if article %}
+            <a href="{{ url_for('admin_learning_article_preview', article_id=article['id']) }}" target="_blank" rel="noopener" class="admin-secondary-button">Preview Saved Article</a>
         {% endif %}
         <a href="{{ url_for('admin_learning_center') }}" class="admin-secondary-button">Cancel</a>
     </div>
@@ -230,4 +257,5 @@
         </form>
     </section>
 {% endif %}
+<script src="{{ url_for('static', filename='js/article-editor.js') }}" defer></script>
 {% endblock %}

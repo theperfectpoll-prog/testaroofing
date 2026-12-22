@@ -13,7 +13,7 @@
 </header>
 
 <div class="admin-stat-grid admin-learning-stat-grid">
-    {% for label, key in [('Total Articles', 'total'), ('Published', 'published'), ('Drafts', 'draft'), ('Featured', 'featured')] %}
+    {% for label, key in [('Total Articles', 'total'), ('Published', 'published'), ('Scheduled', 'scheduled'), ('Drafts', 'draft'), ('Featured', 'featured')] %}
         <div class="admin-stat-card"><span>{{ label }}</span><strong>{{ counts[key] }}</strong></div>
     {% endfor %}
 </div>
@@ -44,6 +44,7 @@
             <select id="status" name="status">
                 <option value="">All Statuses</option>
                 <option value="published" {% if status_filter == 'published' %}selected{% endif %}>Published</option>
+                <option value="scheduled" {% if status_filter == 'scheduled' %}selected{% endif %}>Scheduled</option>
                 <option value="draft" {% if status_filter == 'draft' %}selected{% endif %}>Draft</option>
             </select>
         </div>
@@ -55,32 +56,160 @@
 </section>
 
 <section class="admin-panel">
-    <div class="admin-panel-heading"><div><h3>Articles</h3><p>{{ articles|length }} article{% if articles|length != 1 %}s{% endif %} shown.</p></div></div>
+    <div class="admin-panel-heading">
+        <div>
+            <h3>Articles</h3>
+            <p>
+                {% if total_matching %}
+                    Showing
+                    {{ ((page - 1) * per_page) + 1 }}–{{ [page * per_page, total_matching] | min }}
+                    of {{ total_matching }}
+                    article{% if total_matching != 1 %}s{% endif %}.
+                {% else %}
+                    0 articles shown.
+                {% endif %}
+            </p>
+        </div>
+    </div>
+
     {% if articles %}
-        <div class="admin-table-wrapper">
+        <div
+            class="admin-table-wrapper"
+            style="max-height: 620px; overflow-y: auto;"
+        >
             <table class="admin-project-table admin-learning-table">
-                <thead><tr><th>Article</th><th>Topics</th><th>Type</th><th>Intent</th><th>Status</th><th>Updated</th><th></th></tr></thead>
-                <tbody>
-                {% for article in articles %}
+                <thead>
                     <tr>
-                        <td><strong>{{ article['title'] }}</strong><small>/learning-center/{{ article['slug'] }}</small>{% if article['is_featured'] %}<span class="admin-featured-badge">Featured</span>{% endif %}</td>
-                        <td class="admin-topic-cell">
-                            {% if article['topic_names'] %}
-                                {% for topic_name in article['topic_names'].split('||') %}<span class="admin-topic-badge">{{ topic_name }}</span>{% endfor %}
-                            {% else %}<span class="admin-muted-text">No topics</span>{% endif %}
-                        </td>
-                        <td>{{ article['article_type'] }}</td>
-                        <td>{{ article['search_intent'] }}</td>
-                        <td><span class="admin-status admin-status-{{ article['status'] }}">{{ article['status']|title }}</span></td>
-                        <td>{{ article['updated_at'] }}</td>
-                        <td class="admin-table-actions"><a href="{{ url_for('admin_learning_article_edit', article_id=article['id']) }}">Edit</a></td>
+                        <th>Article</th>
+                        <th>Topics</th>
+                        <th>Type</th>
+                        <th>Status</th>
+                        <th>Updated</th>
                     </tr>
-                {% endfor %}
+                </thead>
+
+                <tbody>
+                    {% for article in articles %}
+                        <tr>
+                            <td>
+                                <a
+                                    href="{{ url_for('admin_learning_article_edit', article_id=article['id']) }}"
+                                    class="admin-learning-article-link"
+                                >
+                                    {{ article['title'] }}
+                                </a>
+
+                                {% if article['is_featured'] %}
+                                    <span class="admin-featured-badge">
+                                        Featured
+                                    </span>
+                                {% endif %}
+                            </td>
+
+                            <td class="admin-topic-cell">
+                                {% if article['topic_names'] %}
+                                    {% set article_topics = article['topic_names'].split('||') %}
+
+                                    {% for topic_name in article_topics[:2] %}
+                                        <span class="admin-topic-badge">
+                                            {{ topic_name }}
+                                        </span>
+                                    {% endfor %}
+
+                                    {% if article_topics|length > 2 %}
+                                        <span class="admin-muted-text">
+                                            +{{ article_topics|length - 2 }} more
+                                        </span>
+                                    {% endif %}
+                                {% else %}
+                                    <span class="admin-muted-text">
+                                        No topics
+                                    </span>
+                                {% endif %}
+                            </td>
+
+                            <td>{{ article['article_type'] }}</td>
+
+                            <td>
+                                {% set state = article_display_status(article) %}
+                                <span class="admin-status admin-status-{{ state }}">{{ state|title }}</span>
+                                {% if state == 'scheduled' %}
+                                    <div class="admin-muted-text">{{ eastern_display(article['publish_at_utc']) }}</div>
+                                {% endif %}
+                            </td>
+
+                            <td>{{ article['updated_at'] }}</td>
+                        </tr>
+                    {% endfor %}
                 </tbody>
             </table>
         </div>
+
+        {% if total_pages > 1 %}
+            <div
+                style="
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 16px;
+                    margin-top: 16px;
+                "
+            >
+                <div>
+                    {% if page > 1 %}
+                        <a
+                            href="{{ url_for(
+                                'admin_learning_center',
+                                q=q,
+                                article_type=type_filter,
+                                topic_id=topic_filter,
+                                status=status_filter,
+                                page=page - 1
+                            ) }}"
+                            class="admin-secondary-button"
+                        >
+                            Previous
+                        </a>
+                    {% endif %}
+                </div>
+
+                <span class="admin-muted-text">
+                    Page {{ page }} of {{ total_pages }}
+                </span>
+
+                <div>
+                    {% if page < total_pages %}
+                        <a
+                            href="{{ url_for(
+                                'admin_learning_center',
+                                q=q,
+                                article_type=type_filter,
+                                topic_id=topic_filter,
+                                status=status_filter,
+                                page=page + 1
+                            ) }}"
+                            class="admin-secondary-button"
+                        >
+                            Next
+                        </a>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
+
     {% else %}
-        <div class="admin-empty-state admin-empty-state-large"><h3>No matching articles</h3><p>Clear the filters or create a new Learning Center article.</p><a href="{{ url_for('admin_learning_article_new') }}" class="admin-primary-button">Add Article</a></div>
+        <div class="admin-empty-state admin-empty-state-large">
+            <h3>No matching articles</h3>
+            <p>
+                Clear the filters or create a new Learning Center article.
+            </p>
+            <a
+                href="{{ url_for('admin_learning_article_new') }}"
+                class="admin-primary-button"
+            >
+                Add Article
+            </a>
+        </div>
     {% endif %}
 </section>
 

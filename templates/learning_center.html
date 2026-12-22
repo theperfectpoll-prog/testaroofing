@@ -131,7 +131,7 @@
             <div class="learning-featured-image">
                 {% if featured_article['featured_image_url'] %}
                     <img
-                        src="{{ url_for('static', filename=featured_article['featured_image_url']) }}"
+                        src="{{ learning_image_src(featured_article['featured_image_url']) }}"
                         alt="{{ featured_article['featured_image_alt_text'] or featured_article['title'] }}"
                     >
                 {% else %}
@@ -188,7 +188,7 @@
                     <a class="learning-card-image" href="{{ url_for('public_learning_article', slug=article['slug']) }}">
                         {% if article['featured_image_url'] %}
                             <img
-                                src="{{ url_for('static', filename=article['featured_image_url']) }}"
+                                src="{{ learning_image_src(article['featured_image_url']) }}"
                                 alt="{{ article['featured_image_alt_text'] or article['title'] }}"
                                 loading="lazy"
                             >

@@ -56,6 +56,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 from dotenv import load_dotenv
+from website_content import (
+    ANNOUNCEMENT_THEMES, announcement_status, article_display_status,
+    article_publication, eastern_display, eastern_input, eastern_input_to_utc,
+    public_article_sql, scheduled_article_sql, safe_link, sanitize_article_html,
+    utc_now,
+)
 
 from email_service import (
     EmailConfigurationError,
@@ -4023,6 +4029,14 @@ def ensure_database_schema():
         ).fetchall()
     }
 
+    if "original_selling_price" not in work_order_columns:
+        cursor.execute(
+            """
+            ALTER TABLE work_orders
+            ADD COLUMN original_selling_price REAL
+            """
+        )
+
     if "total_onsite_hours" not in work_order_columns:
         cursor.execute(
             """
@@ -4056,6 +4070,64 @@ def ensure_database_schema():
             NOT NULL DEFAULT 0
             """
         )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS
+            work_order_change_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+                work_order_id INTEGER NOT NULL,
+
+                change_order_number INTEGER NOT NULL,
+
+                description TEXT NOT NULL,
+
+                amount REAL NOT NULL,
+
+                status TEXT NOT NULL
+                    DEFAULT 'approved',
+
+                approved_date TEXT,
+
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+
+                FOREIGN KEY (work_order_id)
+                    REFERENCES work_orders (id)
+                    ON DELETE CASCADE,
+
+                UNIQUE (
+                    work_order_id,
+                    change_order_number
+                ),
+
+                CHECK (
+                    change_order_number >= 1
+                ),
+
+                CHECK (
+                    status IN (
+                        'draft',
+                        'sent',
+                        'approved',
+                        'declined'
+                    )
+                )
+            )
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS
+            idx_work_order_change_orders_work_order
+        ON work_order_change_orders (
+            work_order_id,
+            change_order_number
+        )
+        """
+    )
 
     cursor.execute(
         """
@@ -4171,6 +4243,42 @@ def ensure_database_schema():
 
     cursor.execute(
         """
+        CREATE TABLE IF NOT EXISTS
+            work_order_unplanned_materials (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+                work_order_id INTEGER NOT NULL,
+
+                material_name TEXT NOT NULL,
+
+                unit TEXT,
+
+                display_order INTEGER NOT NULL DEFAULT 0,
+
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+
+                FOREIGN KEY (work_order_id)
+                    REFERENCES work_orders (id)
+                    ON DELETE CASCADE
+            )
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS
+            idx_work_order_unplanned_materials_work_order
+        ON work_order_unplanned_materials (
+            work_order_id,
+            display_order,
+            id
+        )
+        """
+    )
+
+    cursor.execute(
+        """
         CREATE TABLE IF NOT EXISTS work_order_materials_used (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
 
@@ -4214,6 +4322,49 @@ def ensure_database_schema():
             work_order_id,
             display_order,
             id
+        )
+        """
+    )
+
+    material_used_columns = {
+        row["name"]
+        for row in cursor.execute(
+            "PRAGMA table_info(work_order_materials_used)"
+        ).fetchall()
+    }
+
+    if "estimated_material_id" not in material_used_columns:
+        cursor.execute(
+            """
+            ALTER TABLE work_order_materials_used
+            ADD COLUMN estimated_material_id INTEGER
+            """
+        )
+
+    if "unplanned_material_id" not in material_used_columns:
+        cursor.execute(
+            """
+            ALTER TABLE work_order_materials_used
+            ADD COLUMN unplanned_material_id INTEGER
+            """
+        )
+
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS
+            idx_work_order_materials_used_estimated_material
+        ON work_order_materials_used (
+            estimated_material_id
+        )
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE INDEX IF NOT EXISTS
+            idx_work_order_materials_used_unplanned_material
+        ON work_order_materials_used (
+            unplanned_material_id
         )
         """
     )
@@ -5726,10 +5877,10 @@ def sitemap():
     ).fetchall()
 
     published_articles = connection.execute(
-        """
+        f"""
         SELECT slug, updated_at
         FROM learning_articles
-        WHERE status = 'published'
+        WHERE {public_article_sql()}
         ORDER BY updated_at DESC
         """
     ).fetchall()
@@ -5821,10 +5972,10 @@ def home():
     ).fetchall()
 
     latest_articles = connection.execute(
-        """
+        f"""
         SELECT id, title, slug, summary, article_type, published_at
         FROM learning_articles
-        WHERE status = 'published'
+        WHERE {public_article_sql()}
         ORDER BY
             is_featured DESC,
             published_at DESC,
@@ -5833,10 +5984,20 @@ def home():
         """
     ).fetchall()
 
+    announcements = connection.execute(
+        """
+        SELECT * FROM homepage_announcements
+        WHERE is_enabled = 1
+          AND (starts_at_utc IS NULL OR julianday(starts_at_utc) <= julianday('now'))
+          AND (ends_at_utc IS NULL OR julianday(ends_at_utc) > julianday('now'))
+        ORDER BY id DESC
+        """
+    ).fetchall()
     connection.close()
 
     return render_template(
         "index.html",
+        announcements=announcements,
         featured_projects=featured_projects,
         hero_slides=hero_slides,
         latest_articles=latest_articles,
@@ -6026,7 +6187,7 @@ def public_learning_center():
         page = 1
 
     per_page = 9
-    filters = ["a.status = 'published'"]
+    filters = [public_article_sql("a")]
     parameters = []
 
     if search_query:
@@ -6086,8 +6247,8 @@ def public_learning_center():
 
     featured_article = connection.execute(
         learning_article_select_sql()
-        + """
-        WHERE a.status = 'published'
+        + f"""
+        WHERE {public_article_sql("a")}
           AND a.is_featured = 1
         ORDER BY a.published_at DESC, a.created_at DESC
         LIMIT 1
@@ -6124,11 +6285,11 @@ def public_learning_article(slug):
     connection = get_db_connection()
 
     article = connection.execute(
-        """
+        f"""
         SELECT *
         FROM learning_articles
         WHERE slug = ?
-          AND status = 'published'
+          AND {public_article_sql()}
         """,
         (slug,),
     ).fetchone()
@@ -6149,7 +6310,7 @@ def public_learning_article(slug):
     ).fetchall()
 
     related_articles = connection.execute(
-        """
+        f"""
         SELECT DISTINCT
             related.id,
             related.title,
@@ -6161,7 +6322,7 @@ def public_learning_article(slug):
         FROM learning_articles related
         JOIN learning_article_topics related_lat
             ON related_lat.article_id = related.id
-        WHERE related.status = 'published'
+        WHERE {public_article_sql("related")}
           AND related.id != ?
           AND related_lat.topic_id IN (
               SELECT topic_id
@@ -6176,9 +6337,7 @@ def public_learning_article(slug):
 
     connection.close()
 
-    article_body_html = format_learning_article_body(
-        article["body"]
-    )
+    article_body_html = learning_body_html(article)
 
     return render_template(
         "learning_article.html",
@@ -17889,6 +18048,18 @@ def admin_work_order_detail(
         (work_order_id,),
     ).fetchall()
 
+    unplanned_materials = connection.execute(
+        """
+        SELECT *
+        FROM work_order_unplanned_materials
+        WHERE work_order_id = ?
+        ORDER BY
+            display_order ASC,
+            id ASC
+        """,
+        (work_order_id,),
+    ).fetchall()
+
     subcontractors = connection.execute(
         """
         SELECT *
@@ -17927,11 +18098,57 @@ def admin_work_order_detail(
         FROM work_order_materials_used
         WHERE work_order_id = ?
         ORDER BY
+            estimated_material_id ASC,
             display_order ASC,
             id ASC
         """,
         (work_order_id,),
     ).fetchall()
+
+    material_purchase_totals = {}
+    unplanned_material_purchase_totals = {}
+
+    for material_used in materials_used:
+        purchase_total = (
+            float(material_used["quantity"])
+            * float(material_used["unit_cost"])
+        )
+
+        estimated_material_id = material_used[
+            "estimated_material_id"
+        ]
+
+        if estimated_material_id is not None:
+            material_purchase_totals[
+                estimated_material_id
+            ] = (
+                material_purchase_totals.get(
+                    estimated_material_id,
+                    0.0,
+                )
+                + purchase_total
+            )
+
+        unplanned_material_id = material_used[
+            "unplanned_material_id"
+        ]
+
+        if unplanned_material_id is not None:
+            unplanned_material_purchase_totals[
+                unplanned_material_id
+            ] = (
+                unplanned_material_purchase_totals.get(
+                    unplanned_material_id,
+                    0.0,
+                )
+                + purchase_total
+            )
+
+    estimated_material_cost = sum(
+        float(material["unit_cost"] or 0)
+        * float(material["quantity"] or 0)
+        for material in materials
+    )
 
     materials_used_summary = connection.execute(
         """
@@ -17947,9 +18164,23 @@ def admin_work_order_detail(
         FROM work_order_materials_used
 
         WHERE work_order_id = ?
+          AND (
+              estimated_material_id IS NOT NULL
+              OR unplanned_material_id IS NOT NULL
+          )
         """,
         (work_order_id,),
     ).fetchone()
+
+    material_cost_variance = (
+        estimated_material_cost
+        - float(
+            materials_used_summary[
+                "total_cost"
+            ]
+            or 0
+        )
+    )
 
     photos = connection.execute(
         """
@@ -18073,13 +18304,26 @@ def admin_work_order_detail(
             )
         ),
         materials=materials,
+        unplanned_materials=unplanned_materials,
         subcontractors=subcontractors,
         subcontractor_summary=(
             subcontractor_summary
         ),
         materials_used=materials_used,
+        material_purchase_totals=(
+            material_purchase_totals
+        ),
+        unplanned_material_purchase_totals=(
+            unplanned_material_purchase_totals
+        ),
         materials_used_summary=(
             materials_used_summary
+        ),
+        estimated_material_cost=(
+            estimated_material_cost
+        ),
+        material_cost_variance=(
+            material_cost_variance
         ),
         photos=photos,
         time_entries=time_entries,
@@ -18164,6 +18408,36 @@ def admin_work_order_job_cost(
         ).fetchone()
     )
 
+    change_orders = connection.execute(
+        """
+        SELECT *
+        FROM work_order_change_orders
+        WHERE work_order_id = ?
+        ORDER BY
+            change_order_number ASC,
+            id ASC
+        """,
+        (work_order_id,),
+    ).fetchall()
+
+    approved_change_order_summary = (
+        connection.execute(
+            """
+            SELECT
+                COALESCE(
+                    SUM(amount),
+                    0
+                ) AS approved_total
+
+            FROM work_order_change_orders
+
+            WHERE work_order_id = ?
+              AND status = 'approved'
+            """,
+            (work_order_id,),
+        ).fetchone()
+    )
+
     connection.close()
 
     actual_material_cost = float(
@@ -18188,6 +18462,54 @@ def admin_work_order_job_cost(
         + actual_subcontractor_cost,
         2,
     )
+
+    approved_change_order_total = round(
+        float(
+            approved_change_order_summary[
+                "approved_total"
+            ]
+            or 0
+        ),
+        2,
+    )
+
+    original_selling_price = (
+        work_order[
+            "original_selling_price"
+        ]
+    )
+
+    current_selling_price = None
+    project_profit = None
+    actual_margin = None
+
+    if original_selling_price is not None:
+        original_selling_price = round(
+            float(original_selling_price),
+            2,
+        )
+
+        current_selling_price = round(
+            original_selling_price
+            + approved_change_order_total,
+            2,
+        )
+
+        project_profit = round(
+            current_selling_price
+            - known_actual_cost,
+            2,
+        )
+
+        if current_selling_price != 0:
+            actual_margin = round(
+                (
+                    project_profit
+                    / current_selling_price
+                )
+                * 100,
+                2,
+            )
 
     has_incomplete_labor_cost = bool(
         labor_summary[
@@ -18218,9 +18540,126 @@ def admin_work_order_job_cost(
             2,
         ),
         known_actual_cost=known_actual_cost,
+        change_orders=change_orders,
+        approved_change_order_total=(
+            approved_change_order_total
+        ),
+        original_selling_price=(
+            original_selling_price
+        ),
+        current_selling_price=(
+            current_selling_price
+        ),
+        project_profit=project_profit,
+        actual_margin=actual_margin,
         has_incomplete_labor_cost=(
             has_incomplete_labor_cost
         ),
+    )
+
+@app.route(
+    "/admin/work-orders/<int:work_order_id>/job-cost/"
+    "selling-price",
+    methods=["POST"],
+)
+@admin_required
+def admin_work_order_job_cost_selling_price(
+    work_order_id,
+):
+    validate_csrf_token()
+
+    connection = get_db_connection()
+
+    work_order = connection.execute(
+        """
+        SELECT
+            id,
+            work_order_number
+        FROM work_orders
+        WHERE id = ?
+        """,
+        (work_order_id,),
+    ).fetchone()
+
+    if work_order is None:
+        connection.close()
+        abort(404)
+
+    original_selling_price_text = (
+        request.form.get(
+            "original_selling_price",
+            "",
+        ).strip()
+    )
+
+    original_selling_price = None
+
+    if original_selling_price_text:
+        try:
+            original_selling_price = float(
+                original_selling_price_text
+            )
+
+            if original_selling_price < 0:
+                raise ValueError
+
+        except ValueError:
+            connection.close()
+
+            flash(
+                (
+                    "Original project selling price "
+                    "must be zero or greater."
+                ),
+                "error",
+            )
+
+            return redirect(
+                url_for(
+                    "admin_work_order_job_cost",
+                    work_order_id=work_order_id,
+                )
+            )
+
+    connection.execute(
+        """
+        UPDATE work_orders
+        SET
+            original_selling_price = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            original_selling_price,
+            current_timestamp(),
+            work_order_id,
+        ),
+    )
+
+    connection.commit()
+    connection.close()
+
+    write_audit_log(
+        action="work_order_selling_price_updated",
+        category="work_orders",
+        description=(
+            f"{format_work_order_number(work_order['work_order_number'])} "
+            "project selling price was updated."
+        ),
+        entity_type="work_order",
+        entity_id=work_order_id,
+    )
+
+    flash(
+        "Original project selling price was saved.",
+        "success",
+    )
+
+    return redirect(
+        url_for(
+            "admin_work_order_job_cost",
+            work_order_id=work_order_id,
+        )
     )
 
 @app.route(
@@ -18395,6 +18834,10 @@ def admin_work_order_edit(
             ).strip()
         )
 
+        material_ids = request.form.getlist(
+            "material_id[]"
+        )
+
         material_names = request.form.getlist(
             "material_name[]"
         )
@@ -18414,6 +18857,7 @@ def admin_work_order_edit(
         submitted_materials = []
 
         material_row_count = max(
+            len(material_ids),
             len(material_names),
             len(material_quantities),
             len(material_units),
@@ -18425,6 +18869,14 @@ def admin_work_order_edit(
         ):
             submitted_materials.append(
                 {
+                    "id": (
+                        material_ids[
+                            material_index
+                        ].strip()
+                        if material_index
+                        < len(material_ids)
+                        else ""
+                    ),
                     "material_name": (
                         material_names[
                             material_index
@@ -18581,6 +19033,7 @@ def admin_work_order_edit(
 
             cleaned_materials.append(
                 {
+                    "id": material["id"],
                     "material_name": material_name,
                     "quantity": quantity,
                     "unit": unit or None,
@@ -18740,18 +19193,63 @@ def admin_work_order_edit(
             ),
         )
 
-        connection.execute(
-            """
-            DELETE FROM work_order_materials
-            WHERE work_order_id = ?
-            """,
-            (work_order_id,),
-        )
+        existing_material_ids = {
+            material["id"]
+            for material in materials
+        }
+
+        retained_material_ids = set()
 
         for display_order, material in enumerate(
             cleaned_materials
         ):
-            connection.execute(
+            material_id_text = material["id"]
+
+            if material_id_text:
+                try:
+                    material_id = int(
+                        material_id_text
+                    )
+                except ValueError:
+                    material_id = None
+
+                if (
+                    material_id is not None
+                    and material_id
+                    in existing_material_ids
+                ):
+                    connection.execute(
+                        """
+                        UPDATE work_order_materials
+                        SET
+                            material_name = ?,
+                            quantity = ?,
+                            unit = ?,
+                            unit_cost = ?,
+                            display_order = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                          AND work_order_id = ?
+                        """,
+                        (
+                            material["material_name"],
+                            material["quantity"],
+                            material["unit"],
+                            material["unit_cost"],
+                            display_order,
+                            now,
+                            material_id,
+                            work_order_id,
+                        ),
+                    )
+
+                    retained_material_ids.add(
+                        material_id
+                    )
+
+                    continue
+
+            cursor = connection.execute(
                 """
                 INSERT INTO work_order_materials (
                     work_order_id,
@@ -18776,6 +19274,41 @@ def admin_work_order_edit(
                     display_order,
                     now,
                     now,
+                ),
+            )
+
+            retained_material_ids.add(
+                cursor.lastrowid
+            )
+
+        removed_material_ids = (
+            existing_material_ids
+            - retained_material_ids
+        )
+
+        for removed_material_id in removed_material_ids:
+            connection.execute(
+                """
+                UPDATE work_order_materials_used
+                SET estimated_material_id = NULL
+                WHERE work_order_id = ?
+                  AND estimated_material_id = ?
+                """,
+                (
+                    work_order_id,
+                    removed_material_id,
+                ),
+            )
+
+            connection.execute(
+                """
+                DELETE FROM work_order_materials
+                WHERE id = ?
+                  AND work_order_id = ?
+                """,
+                (
+                    removed_material_id,
+                    work_order_id,
                 ),
             )
 
@@ -18820,6 +19353,7 @@ def admin_work_order_edit(
 
     form_materials = [
         {
+            "id": material["id"],
             "material_name": (
                 material["material_name"]
             ),
@@ -18833,6 +19367,7 @@ def admin_work_order_edit(
     if not form_materials:
         form_materials = [
             {
+                "id": "",
                 "material_name": "",
                 "quantity": "",
                 "unit": "",
@@ -19413,11 +19948,12 @@ def admin_work_order_subcontractor_delete(
     )
 
 @app.route(
-    "/admin/work-orders/<int:work_order_id>/materials-used/add",
+    "/admin/work-orders/<int:work_order_id>/"
+    "unplanned-materials/add",
     methods=["POST"],
 )
 @admin_required
-def admin_work_order_material_used_add(
+def admin_work_order_unplanned_material_add(
     work_order_id,
 ):
     validate_csrf_token()
@@ -19453,16 +19989,16 @@ def admin_work_order_material_used_add(
         ).strip()
     )
 
-    quantity_text = (
+    unit = (
         request.form.get(
-            "quantity",
+            "unit",
             "",
         ).strip()
     )
 
-    unit = (
+    quantity_text = (
         request.form.get(
-            "unit",
+            "quantity",
             "",
         ).strip()
     )
@@ -19478,7 +20014,7 @@ def admin_work_order_material_used_add(
 
     if not material_name:
         errors.append(
-            "Material is required."
+            "Material name is required."
         )
 
     try:
@@ -19531,7 +20067,272 @@ def admin_work_order_material_used_add(
                 "admin_work_order_detail",
                 work_order_id=work_order_id,
             )
-            + "#work-order-materials-used"
+            + "#work-order-materials"
+        )
+
+    next_parent_display_order = connection.execute(
+        """
+        SELECT
+            COALESCE(
+                MAX(display_order),
+                -1
+            ) + 1
+        FROM work_order_unplanned_materials
+        WHERE work_order_id = ?
+        """,
+        (work_order_id,),
+    ).fetchone()[0]
+
+    next_purchase_display_order = connection.execute(
+        """
+        SELECT
+            COALESCE(
+                MAX(display_order),
+                -1
+            ) + 1
+        FROM work_order_materials_used
+        WHERE work_order_id = ?
+        """,
+        (work_order_id,),
+    ).fetchone()[0]
+
+    now = current_timestamp()
+
+    cursor = connection.execute(
+        """
+        INSERT INTO work_order_unplanned_materials (
+            work_order_id,
+            material_name,
+            unit,
+            display_order,
+            created_at,
+            updated_at
+        )
+        VALUES (
+            ?, ?, ?, ?, ?, ?
+        )
+        """,
+        (
+            work_order_id,
+            material_name,
+            unit or None,
+            next_parent_display_order,
+            now,
+            now,
+        ),
+    )
+
+    unplanned_material_id = cursor.lastrowid
+
+    connection.execute(
+        """
+        INSERT INTO work_order_materials_used (
+            work_order_id,
+            estimated_material_id,
+            unplanned_material_id,
+            invoice_number,
+            material_name,
+            quantity,
+            unit,
+            unit_cost,
+            display_order,
+            created_at,
+            updated_at
+        )
+        VALUES (
+            ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        )
+        """,
+        (
+            work_order_id,
+            unplanned_material_id,
+            invoice_number or None,
+            material_name,
+            quantity,
+            unit or None,
+            unit_cost,
+            next_purchase_display_order,
+            now,
+            now,
+        ),
+    )
+
+    connection.commit()
+    connection.close()
+
+    formatted_number = (
+        format_work_order_number(
+            work_order[
+                "work_order_number"
+            ]
+        )
+    )
+
+    write_audit_log(
+        action="work_order_unplanned_material_added",
+        category="work_orders",
+        description=(
+            f"Additional material was added to "
+            f"{formatted_number}."
+        ),
+        entity_type="work_order",
+        entity_id=work_order_id,
+    )
+
+    flash(
+        "Material was added.",
+        "success",
+    )
+
+    return redirect(
+        url_for(
+            "admin_work_order_detail",
+            work_order_id=work_order_id,
+        )
+        + "#work-order-materials"
+    )
+
+@app.route(
+    "/admin/work-orders/<int:work_order_id>/materials-used/add",
+    methods=["POST"],
+)
+@admin_required
+def admin_work_order_material_used_add(
+    work_order_id,
+):
+    validate_csrf_token()
+
+    connection = get_db_connection()
+
+    work_order = connection.execute(
+        """
+        SELECT
+            id,
+            work_order_number
+        FROM work_orders
+        WHERE id = ?
+        """,
+        (work_order_id,),
+    ).fetchone()
+
+    if work_order is None:
+        connection.close()
+        abort(404)
+
+    estimated_material_id_text = (
+        request.form.get(
+            "estimated_material_id",
+            "",
+        ).strip()
+    )
+
+    invoice_number = (
+        request.form.get(
+            "invoice_number",
+            "",
+        ).strip()
+    )
+
+    quantity_text = (
+        request.form.get(
+            "quantity",
+            "",
+        ).strip()
+    )
+
+    unit_cost_text = (
+        request.form.get(
+            "unit_cost",
+            "",
+        ).strip()
+    )
+
+    errors = []
+    estimated_material = None
+
+    try:
+        estimated_material_id = int(
+            estimated_material_id_text
+        )
+    except (TypeError, ValueError):
+        estimated_material_id = None
+
+    if estimated_material_id is not None:
+        estimated_material = connection.execute(
+            """
+            SELECT
+                id,
+                material_name,
+                unit
+            FROM work_order_materials
+            WHERE id = ?
+              AND work_order_id = ?
+            """,
+            (
+                estimated_material_id,
+                work_order_id,
+            ),
+        ).fetchone()
+
+    if estimated_material is None:
+        errors.append(
+            (
+                "Select a valid estimated material "
+                "for this invoice."
+            )
+        )
+
+    try:
+        quantity = float(
+            quantity_text
+        )
+
+        if quantity < 0:
+            raise ValueError
+
+    except ValueError:
+        quantity = 0
+
+        errors.append(
+            (
+                "Quantity must be a number "
+                "that is zero or greater."
+            )
+        )
+
+    try:
+        unit_cost = float(
+            unit_cost_text
+        )
+
+        if unit_cost < 0:
+            raise ValueError
+
+    except ValueError:
+        unit_cost = 0
+
+        errors.append(
+            (
+                "Unit cost must be a number "
+                "that is zero or greater."
+            )
+        )
+
+    if errors:
+        connection.close()
+
+        for error in errors:
+            flash(
+                error,
+                "error",
+            )
+
+        return redirect(
+            url_for(
+                "admin_work_order_detail",
+                work_order_id=work_order_id,
+            )
+            + "#work-order-materials"
         )
 
     next_display_order = connection.execute(
@@ -19553,6 +20354,7 @@ def admin_work_order_material_used_add(
         """
         INSERT INTO work_order_materials_used (
             work_order_id,
+            estimated_material_id,
             invoice_number,
             material_name,
             quantity,
@@ -19563,15 +20365,16 @@ def admin_work_order_material_used_add(
             updated_at
         )
         VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )
         """,
         (
             work_order_id,
+            estimated_material_id,
             invoice_number or None,
-            material_name,
+            estimated_material["material_name"],
             quantity,
-            unit or None,
+            estimated_material["unit"],
             unit_cost,
             next_display_order,
             now,
@@ -19594,7 +20397,7 @@ def admin_work_order_material_used_add(
         action="work_order_material_used_added",
         category="work_orders",
         description=(
-            f"Material used was added to "
+            f"Material invoice was added to "
             f"{formatted_number}."
         ),
         entity_type="work_order",
@@ -19602,7 +20405,7 @@ def admin_work_order_material_used_add(
     )
 
     flash(
-        "Material used was added.",
+        "Material invoice was added.",
         "success",
     )
 
@@ -19611,203 +20414,8 @@ def admin_work_order_material_used_add(
             "admin_work_order_detail",
             work_order_id=work_order_id,
         )
-        + "#work-order-materials-used"
+        + "#work-order-materials"
     )
-
-
-@app.route(
-    "/admin/work-orders/<int:work_order_id>/materials-used/"
-    "<int:material_used_id>/edit",
-    methods=["POST"],
-)
-@admin_required
-def admin_work_order_material_used_edit(
-    work_order_id,
-    material_used_id,
-):
-    validate_csrf_token()
-
-    connection = get_db_connection()
-
-    material_used = connection.execute(
-        """
-        SELECT
-            work_order_materials_used.*,
-            work_orders.work_order_number
-        FROM work_order_materials_used
-
-        JOIN work_orders
-            ON work_orders.id =
-                work_order_materials_used.work_order_id
-
-        WHERE work_order_materials_used.id = ?
-          AND work_order_materials_used.work_order_id = ?
-        """,
-        (
-            material_used_id,
-            work_order_id,
-        ),
-    ).fetchone()
-
-    if material_used is None:
-        connection.close()
-        abort(404)
-
-    invoice_number = (
-        request.form.get(
-            "invoice_number",
-            "",
-        ).strip()
-    )
-
-    material_name = (
-        request.form.get(
-            "material_name",
-            "",
-        ).strip()
-    )
-
-    quantity_text = (
-        request.form.get(
-            "quantity",
-            "",
-        ).strip()
-    )
-
-    unit = (
-        request.form.get(
-            "unit",
-            "",
-        ).strip()
-    )
-
-    unit_cost_text = (
-        request.form.get(
-            "unit_cost",
-            "",
-        ).strip()
-    )
-
-    errors = []
-
-    if not material_name:
-        errors.append(
-            "Material is required."
-        )
-
-    try:
-        quantity = float(
-            quantity_text
-        )
-
-        if quantity < 0:
-            raise ValueError
-
-    except ValueError:
-        quantity = 0
-
-        errors.append(
-            (
-                "Quantity must be a number "
-                "that is zero or greater."
-            )
-        )
-
-    try:
-        unit_cost = float(
-            unit_cost_text
-        )
-
-        if unit_cost < 0:
-            raise ValueError
-
-    except ValueError:
-        unit_cost = 0
-
-        errors.append(
-            (
-                "Unit cost must be a number "
-                "that is zero or greater."
-            )
-        )
-
-    if errors:
-        connection.close()
-
-        for error in errors:
-            flash(
-                error,
-                "error",
-            )
-
-        return redirect(
-            url_for(
-                "admin_work_order_detail",
-                work_order_id=work_order_id,
-            )
-            + "#work-order-materials-used"
-        )
-
-    connection.execute(
-        """
-        UPDATE work_order_materials_used
-        SET
-            invoice_number = ?,
-            material_name = ?,
-            quantity = ?,
-            unit = ?,
-            unit_cost = ?,
-            updated_at = ?
-        WHERE id = ?
-          AND work_order_id = ?
-        """,
-        (
-            invoice_number or None,
-            material_name,
-            quantity,
-            unit or None,
-            unit_cost,
-            current_timestamp(),
-            material_used_id,
-            work_order_id,
-        ),
-    )
-
-    connection.commit()
-    connection.close()
-
-    formatted_number = (
-        format_work_order_number(
-            material_used[
-                "work_order_number"
-            ]
-        )
-    )
-
-    write_audit_log(
-        action="work_order_material_used_updated",
-        category="work_orders",
-        description=(
-            f"Material used was updated on "
-            f"{formatted_number}."
-        ),
-        entity_type="work_order",
-        entity_id=work_order_id,
-    )
-
-    flash(
-        "Material used was updated.",
-        "success",
-    )
-
-    return redirect(
-        url_for(
-            "admin_work_order_detail",
-            work_order_id=work_order_id,
-        )
-        + "#work-order-materials-used"
-    )
-
 
 @app.route(
     "/admin/work-orders/<int:work_order_id>/materials-used/"
@@ -19918,7 +20526,105 @@ def admin_work_order_material_used_delete(
             "admin_work_order_detail",
             work_order_id=work_order_id,
         )
-        + "#work-order-materials-used"
+        + "#work-order-materials"
+    )
+
+@app.route(
+    "/admin/work-orders/<int:work_order_id>/"
+    "unplanned-materials/"
+    "<int:unplanned_material_id>/delete",
+    methods=["POST"],
+)
+@admin_required
+def admin_work_order_unplanned_material_delete(
+    work_order_id,
+    unplanned_material_id,
+):
+    validate_csrf_token()
+
+    connection = get_db_connection()
+
+    material = connection.execute(
+        """
+        SELECT
+            work_order_unplanned_materials.*,
+            work_orders.work_order_number
+        FROM work_order_unplanned_materials
+
+        JOIN work_orders
+            ON work_orders.id =
+                work_order_unplanned_materials.work_order_id
+
+        WHERE work_order_unplanned_materials.id = ?
+          AND work_order_unplanned_materials.work_order_id = ?
+        """,
+        (
+            unplanned_material_id,
+            work_order_id,
+        ),
+    ).fetchone()
+
+    if material is None:
+        connection.close()
+        abort(404)
+
+    connection.execute(
+        """
+        DELETE FROM work_order_materials_used
+        WHERE work_order_id = ?
+          AND unplanned_material_id = ?
+        """,
+        (
+            work_order_id,
+            unplanned_material_id,
+        ),
+    )
+
+    connection.execute(
+        """
+        DELETE FROM work_order_unplanned_materials
+        WHERE id = ?
+          AND work_order_id = ?
+        """,
+        (
+            unplanned_material_id,
+            work_order_id,
+        ),
+    )
+
+    connection.commit()
+    connection.close()
+
+    formatted_number = (
+        format_work_order_number(
+            material[
+                "work_order_number"
+            ]
+        )
+    )
+
+    write_audit_log(
+        action="work_order_unplanned_material_deleted",
+        category="work_orders",
+        description=(
+            f"Additional material was deleted from "
+            f"{formatted_number}."
+        ),
+        entity_type="work_order",
+        entity_id=work_order_id,
+    )
+
+    flash(
+        "Material was deleted.",
+        "success",
+    )
+
+    return redirect(
+        url_for(
+            "admin_work_order_detail",
+            work_order_id=work_order_id,
+        )
+        + "#work-order-materials"
     )
 
 @app.route(
@@ -21203,10 +21909,10 @@ def admin_website_dashboard():
     ).fetchone()["total"]
 
     published_article_count = connection.execute(
-        """
+        f"""
         SELECT COUNT(*) AS total
         FROM learning_articles
-        WHERE status = 'published'
+        WHERE {public_article_sql()}
         """
     ).fetchone()["total"]
 
@@ -21216,6 +21922,10 @@ def admin_website_dashboard():
         FROM learning_articles
         WHERE status = 'draft'
         """
+    ).fetchone()["total"]
+
+    scheduled_article_count = connection.execute(
+        f"SELECT COUNT(*) AS total FROM learning_articles WHERE {scheduled_article_sql()}"
     ).fetchone()["total"]
 
     topic_count = connection.execute(
@@ -21402,6 +22112,7 @@ def admin_website_dashboard():
         featured_project=featured_project,
         article_count=article_count,
         published_article_count=published_article_count,
+        scheduled_article_count=scheduled_article_count,
         article_draft_count=article_draft_count,
         topic_count=topic_count,
         admin_count=admin_count,
@@ -22370,6 +23081,7 @@ LEARNING_SEARCH_INTENTS = (
 
 def ensure_learning_center_schema():
     connection = get_db_connection()
+    connection.execute("BEGIN IMMEDIATE")
     now = datetime.now(UTC).isoformat(timespec="seconds")
 
     # Keep the original category table long enough to migrate existing data.
@@ -22443,6 +23155,30 @@ def ensure_learning_center_schema():
             FOREIGN KEY (topic_id)
                 REFERENCES learning_topics (id)
                 ON DELETE CASCADE
+        )
+        """
+    )
+
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(learning_articles)")}
+    if "publish_at_utc" not in columns:
+        connection.execute("ALTER TABLE learning_articles ADD COLUMN publish_at_utc TEXT")
+    if "body_format" not in columns:
+        connection.execute("ALTER TABLE learning_articles ADD COLUMN body_format TEXT NOT NULL DEFAULT 'legacy'")
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS homepage_announcements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            theme TEXT NOT NULL DEFAULT 'standard',
+            link_text TEXT NOT NULL DEFAULT '',
+            link_url TEXT NOT NULL DEFAULT '',
+            is_enabled INTEGER NOT NULL DEFAULT 0,
+            starts_at_utc TEXT,
+            ends_at_utc TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )
         """
     )
@@ -22644,6 +23380,28 @@ def format_learning_article_body(body):
 
 
 
+def learning_body_html(article):
+    if article["body_format"] == "html":
+        return sanitize_article_html(article["body"])
+    return sanitize_article_html(format_learning_article_body(article["body"]))
+
+
+def learning_image_src(value):
+    if value and value.lower().startswith(("https://", "http://")) and safe_link(value):
+        return value
+    return url_for("static", filename=value)
+
+
+app.jinja_env.globals.update(
+    learning_image_src=learning_image_src,
+    learning_body_html=learning_body_html,
+    article_display_status=article_display_status,
+    eastern_input=eastern_input,
+    eastern_display=eastern_display,
+    announcement_status=announcement_status,
+)
+
+
 def learning_form_data():
     fields = (
         "title", "summary", "body", "article_type", "search_intent",
@@ -22652,6 +23410,10 @@ def learning_form_data():
         "social_image_url",
     )
     data = {key: request.form.get(key, "").strip() for key in fields}
+    data["body_format"] = "html" if request.form.get("body_format") == "html" else "legacy"
+    if data["body_format"] == "html":
+        data["body"] = sanitize_article_html(data["body"])
+    data["publication_time"] = request.form.get("publication_time", "").strip()
     data["is_featured"] = 1 if request.form.get("is_featured") else 0
     data["topic_ids"] = [
         int(value) for value in request.form.getlist("topic_ids")
@@ -22737,56 +23499,143 @@ def admin_learning_center():
     status = request.args.get("status", "").strip()
     article_type = request.args.get("article_type", "").strip()
     topic_id = request.args.get("topic_id", "").strip()
+
+    try:
+        page = max(int(request.args.get("page", 1)), 1)
+    except (TypeError, ValueError):
+        page = 1
+
+    per_page = 10
+
     connection = get_db_connection()
+
     counts = {
-        "total": connection.execute("SELECT COUNT(*) AS total FROM learning_articles").fetchone()["total"],
-        "published": connection.execute("SELECT COUNT(*) AS total FROM learning_articles WHERE status = 'published'").fetchone()["total"],
-        "draft": connection.execute("SELECT COUNT(*) AS total FROM learning_articles WHERE status = 'draft'").fetchone()["total"],
-        "featured": connection.execute("SELECT COUNT(*) AS total FROM learning_articles WHERE is_featured = 1").fetchone()["total"],
+        "total": connection.execute(
+            "SELECT COUNT(*) AS total FROM learning_articles"
+        ).fetchone()["total"],
+        "published": connection.execute(
+            f"SELECT COUNT(*) AS total FROM learning_articles WHERE {public_article_sql()}"
+        ).fetchone()["total"],
+        "scheduled": connection.execute(
+            f"SELECT COUNT(*) AS total FROM learning_articles WHERE {scheduled_article_sql()}"
+        ).fetchone()["total"],
+        "draft": connection.execute(
+            "SELECT COUNT(*) AS total FROM learning_articles WHERE status = 'draft'"
+        ).fetchone()["total"],
+        "featured": connection.execute(
+            "SELECT COUNT(*) AS total FROM learning_articles WHERE is_featured = 1"
+        ).fetchone()["total"],
     }
-    filters, params = [], []
+
+    filters = []
+    params = []
+
     if q:
-        filters.append("(a.title LIKE ? OR a.summary LIKE ? OR a.focus_keyword LIKE ? OR EXISTS (SELECT 1 FROM learning_article_topics latq JOIN learning_topics tq ON tq.id = latq.topic_id WHERE latq.article_id = a.id AND tq.name LIKE ?))")
+        filters.append(
+            "(a.title LIKE ? OR a.summary LIKE ? OR a.focus_keyword LIKE ? "
+            "OR EXISTS ("
+            "SELECT 1 "
+            "FROM learning_article_topics latq "
+            "JOIN learning_topics tq ON tq.id = latq.topic_id "
+            "WHERE latq.article_id = a.id AND tq.name LIKE ?"
+            "))"
+        )
         params.extend([f"%{q}%"] * 4)
-    if status in {"draft", "published"}:
-        filters.append("a.status = ?")
-        params.append(status)
+
+    if status == "published":
+        filters.append(public_article_sql("a"))
+    elif status == "scheduled":
+        filters.append(scheduled_article_sql("a"))
+    elif status == "draft":
+        filters.append("a.status = 'draft'")
+
     if article_type in LEARNING_ARTICLE_TYPES:
         filters.append("a.article_type = ?")
         params.append(article_type)
+
     if topic_id.isdigit():
-        filters.append("EXISTS (SELECT 1 FROM learning_article_topics latf WHERE latf.article_id = a.id AND latf.topic_id = ?)")
+        filters.append(
+            "EXISTS ("
+            "SELECT 1 "
+            "FROM learning_article_topics latf "
+            "WHERE latf.article_id = a.id AND latf.topic_id = ?"
+            ")"
+        )
         params.append(int(topic_id))
-    where_clause = "WHERE " + " AND ".join(filters) if filters else ""
+
+    where_clause = (
+        "WHERE " + " AND ".join(filters)
+        if filters
+        else ""
+    )
+
+    total_matching = connection.execute(
+        f"""
+        SELECT COUNT(*) AS total
+        FROM learning_articles a
+        {where_clause}
+        """,
+        params,
+    ).fetchone()["total"]
+
+    total_pages = max(
+        (total_matching + per_page - 1) // per_page,
+        1,
+    )
+
+    if page > total_pages:
+        page = total_pages
+
+    offset = (page - 1) * per_page
+
     articles = connection.execute(
         f"""
         SELECT a.*,
                GROUP_CONCAT(t.name, '||') AS topic_names
         FROM learning_articles a
-        LEFT JOIN learning_article_topics lat ON lat.article_id = a.id
-        LEFT JOIN learning_topics t ON t.id = lat.topic_id
+        LEFT JOIN learning_article_topics lat
+            ON lat.article_id = a.id
+        LEFT JOIN learning_topics t
+            ON t.id = lat.topic_id
         {where_clause}
         GROUP BY a.id
-        ORDER BY a.is_featured DESC, a.updated_at DESC, a.title ASC
+        ORDER BY
+            a.is_featured DESC,
+            a.updated_at DESC,
+            a.title ASC
+        LIMIT ? OFFSET ?
         """,
-        params,
+        params + [per_page, offset],
     ).fetchall()
+
     topics = connection.execute(
         """
         SELECT t.*, COUNT(lat.article_id) AS article_count
         FROM learning_topics t
-        LEFT JOIN learning_article_topics lat ON lat.topic_id = t.id
+        LEFT JOIN learning_article_topics lat
+            ON lat.topic_id = t.id
         GROUP BY t.id
         ORDER BY t.display_order, t.name
         """
     ).fetchall()
-    connection.close()
-    return render_template(
-        "admin_learning_center.html", articles=articles, topics=topics,
-        counts=counts, q=q, status_filter=status, type_filter=article_type,
-        topic_filter=topic_id, article_types=LEARNING_ARTICLE_TYPES,
-    )
 
+    connection.close()
+
+    return render_template(
+        "admin_learning_center.html",
+        articles=articles,
+        topics=topics,
+        counts=counts,
+        q=q,
+        status_filter=status,
+        type_filter=article_type,
+        topic_filter=topic_id,
+        article_types=LEARNING_ARTICLE_TYPES,
+        page=page,
+        per_page=per_page,
+        total_matching=total_matching,
+        total_pages=total_pages,
+    )
 
 @app.route("/admin/website/learning-center/new", methods=["GET", "POST"])
 @admin_required
@@ -22803,6 +23652,9 @@ def admin_learning_article_new():
             flash("Article title is required.", "error")
             return render_template("admin_learning_article_form.html", article=None, form_data=data, topics=topics, selected_topic_ids=set(data["topic_ids"]), article_types=LEARNING_ARTICLE_TYPES, search_intents=LEARNING_SEARCH_INTENTS, page_heading="Add Article")
         try:
+            status_value, published_at, publish_at_utc = article_publication(
+                data["status"], data["publication_time"]
+            )
             data = apply_learning_image_upload(data)
         except ValueError as error:
             connection.close()
@@ -22810,8 +23662,6 @@ def admin_learning_article_new():
             return render_template("admin_learning_article_form.html", article=None, form_data=data, topics=topics, selected_topic_ids=set(data["topic_ids"]), article_types=LEARNING_ARTICLE_TYPES, search_intents=LEARNING_SEARCH_INTENTS, page_heading="Add Article")
         slug = unique_article_slug(connection, data["title"])
         now = current_timestamp()
-        status_value = "published" if data["status"] == "published" else "draft"
-        published_at = now if status_value == "published" else None
         cursor = connection.execute(
             """
             INSERT INTO learning_articles (
@@ -22819,10 +23669,10 @@ def admin_learning_article_new():
                 search_intent, status, is_featured, featured_image_url,
                 featured_image_alt_text, seo_title, seo_description,
                 focus_keyword, canonical_url, social_image_url,
-                published_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                published_at, created_at, updated_at, publish_at_utc, body_format
+            ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (data["title"], slug, data["summary"], data["body"], data["article_type"] if data["article_type"] in LEARNING_ARTICLE_TYPES else "Roofing Education", data["search_intent"] if data["search_intent"] in LEARNING_SEARCH_INTENTS else "Informational", status_value, data["is_featured"], data["featured_image_url"], data["featured_image_alt_text"], data["seo_title"], data["seo_description"], data["focus_keyword"], data["canonical_url"], data["social_image_url"], published_at, now, now),
+            (data["title"], slug, data["summary"], data["body"], data["article_type"] if data["article_type"] in LEARNING_ARTICLE_TYPES else "Roofing Education", data["search_intent"] if data["search_intent"] in LEARNING_SEARCH_INTENTS else "Informational", status_value, data["is_featured"], data["featured_image_url"], data["featured_image_alt_text"], data["seo_title"], data["seo_description"], data["focus_keyword"], data["canonical_url"], data["social_image_url"], published_at, now, now, publish_at_utc, data["body_format"]),
         )
         article_id = cursor.lastrowid
         save_article_topics(connection, article_id, data["topic_ids"])
@@ -22855,21 +23705,23 @@ def admin_learning_article_edit(article_id):
             connection.close(); flash("Article title is required.", "error")
             return render_template("admin_learning_article_form.html", article=article, form_data=data, topics=topics, selected_topic_ids=selected_topic_ids, article_types=LEARNING_ARTICLE_TYPES, search_intents=LEARNING_SEARCH_INTENTS, page_heading="Edit Article")
         try:
+            status_value, published_at, publish_at_utc = article_publication(
+                data["status"], data["publication_time"], article
+            )
             data = apply_learning_image_upload(data, existing_image=article["featured_image_url"])
         except ValueError as error:
             connection.close(); flash(str(error), "error")
             return render_template("admin_learning_article_form.html", article=article, form_data=data, topics=topics, selected_topic_ids=selected_topic_ids, article_types=LEARNING_ARTICLE_TYPES, search_intents=LEARNING_SEARCH_INTENTS, page_heading="Edit Article")
         slug = unique_article_slug(connection, data["title"], article_id)
-        now = current_timestamp(); status_value = "published" if data["status"] == "published" else "draft"
-        published_at = (article["published_at"] or now) if status_value == "published" else None
+        now = current_timestamp()
         connection.execute(
             """
             UPDATE learning_articles SET title=?, slug=?, summary=?, body=?, article_type=?, category_id=NULL,
                 search_intent=?, status=?, is_featured=?, featured_image_url=?, featured_image_alt_text=?,
                 seo_title=?, seo_description=?, focus_keyword=?, canonical_url=?, social_image_url=?,
-                published_at=?, updated_at=? WHERE id=?
+                published_at=?, updated_at=?, publish_at_utc=?, body_format=? WHERE id=?
             """,
-            (data["title"], slug, data["summary"], data["body"], data["article_type"] if data["article_type"] in LEARNING_ARTICLE_TYPES else "Roofing Education", data["search_intent"] if data["search_intent"] in LEARNING_SEARCH_INTENTS else "Informational", status_value, data["is_featured"], data["featured_image_url"], data["featured_image_alt_text"], data["seo_title"], data["seo_description"], data["focus_keyword"], data["canonical_url"], data["social_image_url"], published_at, now, article_id),
+            (data["title"], slug, data["summary"], data["body"], data["article_type"] if data["article_type"] in LEARNING_ARTICLE_TYPES else "Roofing Education", data["search_intent"] if data["search_intent"] in LEARNING_SEARCH_INTENTS else "Informational", status_value, data["is_featured"], data["featured_image_url"], data["featured_image_alt_text"], data["seo_title"], data["seo_description"], data["focus_keyword"], data["canonical_url"], data["social_image_url"], published_at, now, publish_at_utc, data["body_format"], article_id),
         )
         save_article_topics(connection, article_id, data["topic_ids"])
         connection.commit(); connection.close()
@@ -22968,6 +23820,148 @@ def admin_learning_topic_delete(topic_id):
     connection.execute("DELETE FROM learning_topics WHERE id = ?", (topic_id,)); normalize_topic_order(connection)
     connection.commit(); connection.close(); flash("Topic deleted.", "success")
     return redirect(url_for("admin_learning_center") + "#topics")
+
+
+@app.route("/admin/website/announcements")
+@admin_required
+def admin_homepage_announcements():
+    connection = get_db_connection()
+    announcements = connection.execute(
+        "SELECT * FROM homepage_announcements ORDER BY id DESC"
+    ).fetchall()
+    connection.close()
+    return render_template(
+        "admin_homepage_announcements.html",
+        announcements=announcements, themes=ANNOUNCEMENT_THEMES,
+    )
+
+
+@app.route("/admin/website/announcements/new", methods=["GET", "POST"])
+@app.route("/admin/website/announcements/<int:announcement_id>/edit", methods=["GET", "POST"])
+@admin_required
+def admin_homepage_announcement_edit(announcement_id=None):
+    connection = get_db_connection()
+    announcement = None
+    if announcement_id is not None:
+        announcement = connection.execute(
+            "SELECT * FROM homepage_announcements WHERE id = ?", (announcement_id,)
+        ).fetchone()
+        if announcement is None:
+            connection.close()
+            abort(404)
+
+    if announcement is None:
+        form = dict(title="", message="", theme="standard", link_text="", link_url="",
+                    is_enabled=0, starts_at="", ends_at="")
+    else:
+        form = dict(announcement)
+        form["starts_at"] = eastern_input(announcement["starts_at_utc"])
+        form["ends_at"] = eastern_input(announcement["ends_at_utc"])
+
+    if request.method == "POST":
+        validate_csrf_token()
+        form = {key: request.form.get(key, "").strip() for key in
+                ("title", "message", "theme", "link_text", "link_url", "starts_at", "ends_at")}
+        form["is_enabled"] = int(bool(request.form.get("is_enabled")))
+        try:
+            if not form["title"] or not form["message"]:
+                raise ValueError("Enter a headline and a message.")
+            if len(form["title"]) > 120 or len(form["message"]) > 1500:
+                raise ValueError("Keep the headline within 120 characters and message within 1,500.")
+            if form["theme"] not in ANNOUNCEMENT_THEMES:
+                raise ValueError("Choose a valid border theme.")
+            if bool(form["link_text"]) != bool(form["link_url"]):
+                raise ValueError("Enter both link text and link URL, or leave both blank.")
+            if form["link_url"] and not safe_link(form["link_url"]):
+                raise ValueError("Use an HTTPS/HTTP link or a same-site path such as /contact.")
+            if len(form["link_text"]) > 80 or len(form["link_url"]) > 2048:
+                raise ValueError("The link text or URL is too long.")
+            starts_at = eastern_input_to_utc(form["starts_at"], "Start time")
+            ends_at = eastern_input_to_utc(form["ends_at"], "Expiration time")
+            if starts_at and ends_at and ends_at <= starts_at:
+                raise ValueError("Expiration must be later than the start time.")
+            now = utc_now()
+            values = (
+                form["title"], form["message"], form["theme"], form["link_text"],
+                form["link_url"], form["is_enabled"], starts_at, ends_at, now,
+            )
+            if announcement_id is None:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO homepage_announcements
+                    (title, message, theme, link_text, link_url, is_enabled,
+                     starts_at_utc, ends_at_utc, updated_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (*values, now)
+                )
+                announcement_id = cursor.lastrowid
+            else:
+                connection.execute(
+                    """
+                    UPDATE homepage_announcements SET title=?, message=?, theme=?,
+                    link_text=?, link_url=?, is_enabled=?, starts_at_utc=?,
+                    ends_at_utc=?, updated_at=? WHERE id=?
+                    """, (*values, announcement_id)
+                )
+            connection.commit()
+        except ValueError as error:
+            flash(str(error), "error")
+        else:
+            connection.close()
+            flash("Announcement saved.", "success")
+            return redirect(url_for("admin_homepage_announcements"))
+
+    connection.close()
+    return render_template(
+        "admin_homepage_announcement_form.html", announcement=announcement,
+        form=form, themes=ANNOUNCEMENT_THEMES,
+    )
+
+
+@app.route("/admin/website/announcements/<int:announcement_id>/toggle", methods=["POST"])
+@admin_required
+def admin_homepage_announcement_toggle(announcement_id):
+    validate_csrf_token()
+    connection = get_db_connection()
+    cursor = connection.execute(
+        """UPDATE homepage_announcements
+           SET is_enabled = 1 - is_enabled, updated_at = ? WHERE id = ?""",
+        (utc_now(), announcement_id),
+    )
+    if not cursor.rowcount:
+        connection.close()
+        abort(404)
+    connection.commit()
+    connection.close()
+    flash("Announcement updated. Its scheduled start and expiration are unchanged.", "success")
+    return redirect(url_for("admin_homepage_announcements"))
+
+
+@app.route("/admin/website/learning-center/<int:article_id>/preview")
+@admin_required
+def admin_learning_article_preview(article_id):
+    connection = get_db_connection()
+    article = connection.execute(
+        "SELECT * FROM learning_articles WHERE id = ?", (article_id,)
+    ).fetchone()
+    if article is None:
+        connection.close()
+        abort(404)
+    topics = connection.execute(
+        """SELECT t.* FROM learning_topics t
+           JOIN learning_article_topics lat ON lat.topic_id = t.id
+           WHERE lat.article_id = ? ORDER BY t.display_order, t.name""",
+        (article_id,),
+    ).fetchall()
+    connection.close()
+    response = app.make_response(render_template(
+        "learning_article.html", article=article,
+        article_body_html=learning_body_html(article), topics=topics,
+        related_articles=[], is_admin_preview=True,
+    ))
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
 
 
 ensure_database_schema()

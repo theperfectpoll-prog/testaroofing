@@ -302,6 +302,12 @@
 
         </div>
 
+        <div class="admin-stat-card">
+            <span>Scheduled Articles</span>
+            <strong>{{ scheduled_article_count|default(0) }}</strong>
+        </div>
+
+
     </div>
 
 
@@ -344,6 +350,11 @@
 
         </a>
 
+
+        <a href="{{ url_for('admin_homepage_announcements') }}" class="admin-section-card">
+            <strong>Homepage Announcements</strong>
+            <span>Manage seasonal greetings, website notices, and weather updates.</span>
+        </a>
 
         <div class="admin-section-card admin-section-card-disabled">
 

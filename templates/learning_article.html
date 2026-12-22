@@ -9,6 +9,12 @@
 {% endblock %}
 
 {% block content %}
+{% if is_admin_preview %}
+<div class="container" style="padding: 1rem 0;">
+    <strong>Admin preview — not a public article link.</strong>
+    <a class="button button-primary" href="{{ url_for('admin_learning_article_edit', article_id=article['id']) }}">Back to Editor</a>
+</div>
+{% endif %}
 <section class="article-hero">
     <div class="container article-hero-inner">
         <nav class="article-breadcrumbs" aria-label="Breadcrumb">
@@ -37,7 +43,7 @@
         <div class="article-main">
             {% if article['featured_image_url'] %}
                 <figure class="article-featured-image">
-                    <img src="{{ url_for('static', filename=article['featured_image_url']) }}" alt="{{ article['featured_image_alt_text'] or article['title'] }}">
+                    <img src="{{ learning_image_src(article['featured_image_url']) }}" alt="{{ article['featured_image_alt_text'] or article['title'] }}">
                 </figure>
             {% endif %}
 
@@ -65,7 +71,7 @@
             <article class="learning-card">
                 <a class="learning-card-image" href="{{ url_for('public_learning_article', slug=related['slug']) }}">
                     {% if related['featured_image_url'] %}
-                        <img src="{{ url_for('static', filename=related['featured_image_url']) }}" alt="{{ related['featured_image_alt_text'] or related['title'] }}" loading="lazy">
+                        <img src="{{ learning_image_src(related['featured_image_url']) }}" alt="{{ related['featured_image_alt_text'] or related['title'] }}" loading="lazy">
                     {% else %}
                         <div class="learning-image-placeholder">Testa Roofing Learning Center</div>
                     {% endif %}

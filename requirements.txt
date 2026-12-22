@@ -7,3 +7,5 @@ pyotp
 cryptography
 qrcode[pil]
 reportlab
+bleach>=6.2,<7
+tzdata

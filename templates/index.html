@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_homepage_announcement.html" import announcement_card %}
 
 
 {% block title %}
@@ -47,6 +48,12 @@ restoration, and replacement with honest evaluations and long-term solutions.
      ===================================================== -->
 
 <section class="home-hero home-hero-photo-layout">
+
+{% if announcements %}
+    <div class="container homepage-announcement-list">
+        {% for announcement in announcements %}{{ announcement_card(announcement) }}{% endfor %}
+    </div>
+{% endif %}
 
     <div class="container home-hero-grid">
 
